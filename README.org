@@ -1,0 +1,138 @@
+#+title: Pure LLVM IR + ImGui + GLFW
+#+author: LLVM IR Developer
+#+startup: showall
+
+* Overview
+
+A complete GUI application written entirely in LLVM Intermediate Representation (IR), demonstrating:
+
+- Pure LLVM IR calling into C libraries (GLFW, OpenGL, cimgui)
+- CMake with FetchContent for dependency management
+- High-DPI aware ImGui rendering with proper ABI
+- No C/C++ source files - only ~260 lines of IR
+
+* Architecture
+
+#+begin_src
+┌─────────────────────────────────────────────────────────────┐
+│  Native Window (GLFW) 1024×768×DPI-Scale                      │
+│  ┌───────────────────────────────────────────────────────┐   │
+│  │ ImGui Fullscreen Panel (logical coordinates)         │   │
+│  │ ┌─────────────────────────────────────────┐         │   │
+│  │ │ Centered Toggle Button (80px × scale)     │         │   │
+│  │ └─────────────────────────────────────────┘         │   │
+│  │ [Show Hello] / [Hide Hello]                           │   │
+│  │                                                       │   │
+│  │           Hello!                                      │   │
+│  └───────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────┘
+#+end_src
+
+* Key Technical Details
+
+** Calling Convention Challenges
+
+The main complexity was matching cimgui's C ABI in LLVM IR:
+
+| Function | C Signature | LLVM IR Representation |
+|----------|-------------|--------------------------|
+| igSetNextWindowPos | void(ImVec2, int) | void(<2 x float>, i32) |
+| igSetNextWindowSize | void(ImVec2, int) | void(<2 x float>, i32) |
+| igButtonEx | bool(const char*, ImVec2) | i32(i8*, <2 x float>) |
+| igCalcTextSize | ImVec2(const char*) | <2 x float>(i8*) |
+
+** High-DPI Handling
+
+1. Query monitor content scale via =glfwGetMonitorContentScale()=
+2. Scale window size at creation: =1024×768 × scale=
+3. Call =ImGuiStyle_ScaleAllSizes()= to scale ImGui style
+4. Write =FontGlobalScale= to IO struct at offset 56
+5. Use =glfwGetFramebufferSize()= for OpenGL viewport
+6. Use =glfwGetWindowSize()= for ImGui layout coordinates
+
+** Float Constants in IR
+
+LLVM IR 17 doesn't support decimal float literals directly. Constants stored as i32 and bitcast:
+
+#+begin_src llvm
+@f_1024 = private constant i32 1149173760  ; 1024.0 in IEEE 754
+
+define float @load_f(i32* %p) {
+  %f = bitcast i32* %p to float*
+  %v = load float, float* %f
+  ret float %v
+}
+#+end_src
+
+** Vector Type for ImVec2
+
+ImVec2 (two floats) passed by value using LLVM vector type:
+
+#+begin_src llvm
+define <2 x float> @mk_vec2(float %x, float %y) {
+  %v0 = insertelement <2 x float> undef, float %x, i32 0
+  %v1 = insertelement <2 x float> %v0, float %y, i32 1
+  ret <2 x float> %v1
+}
+#+end_src
+
+* Dependencies
+
+- CMake ≥ 3.20
+- LLVM toolchain (llc ≥ 17)
+- OpenGL libraries
+- X11/Wayland development files
+- Git (for FetchContent)
+
+* Building
+
+#+begin_src bash
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake --build . -j$(nproc)
+#+end_src
+
+* Running
+
+#+begin_src bash
+./hello_imgui
+#+end_src
+
+Press the button to toggle "Hello!" message. Close window to exit.
+
+* Project Structure
+
+#+begin_src
+.
+├── CMakeLists.txt      # Build config with FetchContent
+├── hello_imgui.ll      # Pure LLVM IR source (~260 lines)
+└── README.org          # This file
+#+end_src
+
+* Learnings
+
+** What Worked
+
+- OpenGL2 backend (no GLAD loader needed)
+- cimgui C bindings (avoiding C++ mangling)
+- FetchContent for automatic dependency fetching
+- Vector type <2 x float> for ImVec2 by-value ABI
+- Offset 56 for FontGlobalScale in ImGuiIO struct
+
+** What Didn't
+
+- OpenGL3 backend (requires GLAD loader initialization)
+- Offset 64 for FontGlobalScale (wrong, caused crashes)
+- Passing ImVec2 as i64 packed integer (ABI mismatch)
+- Passing ImVec2 as pointer (wrong for cimgui C API)
+
+* License
+
+MIT License - Feel free to use as template for LLVM IR experiments.
+
+* Acknowledgments
+
+- ocornut/imgui for the excellent UI library
+- glfw/glfw for windowing
+- floooh/dcimgui for C bindings
+- LLVM project for the IR infrastructure
